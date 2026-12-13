@@ -9,34 +9,28 @@ BINANCE_FUTURES_BASE = "https://fapi.binance.com"
 TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
-INTERVAL = "1h"
-RSI_OVERSOLD = 25
-RSI_OVERBOUGHT = 75
-
-INTERVAL_4H = "4h"
-RSI_OVERSOLD_4H = 30
-RSI_OVERBOUGHT_4H = 70
-
-INTERVAL_30M = "30m"
-
-RSI_PERIOD = 14
 QUOTE_ASSET = "USDT"
 REQUEST_DELAY = 0.25
 
-# Số nến tải về mỗi lần (đủ để RSI tính ổn định)
-HISTORY_LIMIT = 200
+# --- EMA ---
+EMA_FAST = 50
+EMA_SLOW = 200
 
-# --- Luật lọc: LOẠI mọi cặp có chữ B ngay trước USDT (bStocks như NVDABUSDT, SOXLBUSDT, STXBUSDT...) ---
-# Vì luật này cũng trúng cả coin thật có tên kết thúc bằng B, những coin đó cần giữ lại
-# thì ghi vào KEEP_SYMBOLS (hiện giữ BNBUSDT).
+# Khung thời gian cần báo: tên khung -> độ dài nến (giây)
+TIMEFRAMES = {"1h": 3600, "4h": 14400}
+
+# Số nến tải về mỗi lần. EMA200 cần nhiều nến để hội tụ, khớp với TradingView.
+# 1000 là tối đa của Spot; Futures cho phép tới 1500 nhưng 1000 là đủ.
+HISTORY_LIMIT = 1000
+
+# Chỉ báo nếu nến vừa đóng cách thời điểm bắt đầu quét không quá số phút này (tránh báo lặp ở lượt sau).
+# Nên khoảng bằng chu kỳ chạy của lịch (cron). Ví dụ cron 30 phút => 25.
+FRESH_WINDOW_MINUTES = 25
+
+# --- Luật lọc: LOẠI mọi cặp có chữ B ngay trước USDT (bStocks như NVDABUSDT...) ---
+# Coin thật có tên kết thúc bằng B thì ghi vào KEEP_SYMBOLS (hiện giữ BNBUSDT).
 EXCLUDE_B_SUFFIX = "B" + QUOTE_ASSET
 KEEP_SYMBOLS = {"BNBUSDT"}
-
-# --- Cắt qua mốc 50 của RSI (khung 30m và 1h, tính trên nến ĐÃ ĐÓNG) ---
-RSI_MIDLINE = 50
-# Chỉ báo nếu nến vừa đóng cách hiện tại không quá số phút này (tránh báo lặp ở các lượt quét sau).
-# Nên nhỏ hơn 30 (độ dài nến 30m) và lớn hơn thời gian 1 lượt quét.
-FRESH_WINDOW_MINUTES = 25
 
 
 def is_excluded_symbol(symbol: str) -> bool:
@@ -55,11 +49,7 @@ def send_telegram_message(text: str):
 
 
 def get_all_spot_usdt_symbols():
-    """
-    Lấy danh sách cặp Spot USDT đang giao dịch, TỰ CẬP NHẬT mỗi lần chạy:
-    cặp mới list sẽ được quét, cặp bị hủy niêm yết (không còn TRADING) tự biến mất.
-    Đồng thời loại các cặp có chữ B trước USDT.
-    """
+    """Cặp Spot USDT đang giao dịch, tự cập nhật mỗi lần chạy, đã loại cặp có chữ B trước USDT."""
     url = f"{BINANCE_SPOT_BASE}/api/v3/exchangeInfo"
     r = requests.get(url, timeout=15)
     r.raise_for_status()
@@ -79,7 +69,7 @@ def get_all_spot_usdt_symbols():
 
 
 def get_all_futures_usdt_symbols():
-    """Lấy danh sách cặp Futures USDT-M. Trả về [] nếu bị chặn/lỗi."""
+    """Cặp Futures USDT-M perpetual. Trả về [] nếu bị chặn/lỗi."""
     url = f"{BINANCE_FUTURES_BASE}/fapi/v1/exchangeInfo"
     try:
         r = requests.get(url, timeout=15)
@@ -100,7 +90,7 @@ def get_all_futures_usdt_symbols():
         return []
 
 
-def get_klines(base_url: str, path: str, symbol: str, interval: str, limit: int = 100):
+def get_klines(base_url: str, path: str, symbol: str, interval: str, limit: int):
     url = f"{base_url}{path}"
     params = {"symbol": symbol, "interval": interval, "limit": limit}
     r = requests.get(url, params=params, timeout=10)
@@ -108,165 +98,89 @@ def get_klines(base_url: str, path: str, symbol: str, interval: str, limit: int 
     return r.json()
 
 
-def calculate_rsi(closes, period: int = 14):
-    if len(closes) < period + 1:
-        return None
-    deltas = [closes[i + 1] - closes[i] for i in range(len(closes) - 1)]
-    gains = [d if d > 0 else 0 for d in deltas]
-    losses = [-d if d < 0 else 0 for d in deltas]
-    avg_gain = sum(gains[:period]) / period
-    avg_loss = sum(losses[:period]) / period
-    for i in range(period, len(gains)):
-        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
-        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
-    if avg_loss == 0:
-        return 100.0
-    rs = avg_gain / avg_loss
-    return round(100 - (100 / (1 + rs)), 2)
-
-
-def calculate_rsi_series(closes, period: int = 14):
-    """RSI (Wilder) cho từng nến, giá trị cuối = RSI nến mới nhất, kế cuối = RSI nến ngay trước đó."""
-    if len(closes) < period + 1:
-        return []
-    deltas = [closes[i + 1] - closes[i] for i in range(len(closes) - 1)]
-    gains = [d if d > 0 else 0 for d in deltas]
-    losses = [-d if d < 0 else 0 for d in deltas]
-    avg_gain = sum(gains[:period]) / period
-    avg_loss = sum(losses[:period]) / period
-
-    def to_rsi(ag, al):
-        return 100.0 if al == 0 else 100 - (100 / (1 + ag / al))
-
-    series = [to_rsi(avg_gain, avg_loss)]
-    for i in range(period, len(gains)):
-        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
-        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
-        series.append(to_rsi(avg_gain, avg_loss))
-    return series
-
-
-def detect_rsi_midline_cross(closes, period: int = 14, level: float = RSI_MIDLINE):
+def ema_series(values, period: int):
     """
-    So RSI của 2 nến đã đóng gần nhất. Trả về ("up", rsi_trước, rsi_sau) nếu vừa vượt LÊN trên mức,
-    ("down", rsi_trước, rsi_sau) nếu vừa tụt XUỐNG dưới mức, None nếu không có cắt.
+    EMA giống ta.ema của TradingView: khởi tạo bằng SMA của `period` giá đầu,
+    sau đó alpha = 2 / (period + 1). Trả về list cùng độ dài, phần đầu là None.
     """
-    series = calculate_rsi_series(closes, period)
-    if len(series) < 2:
+    n = len(values)
+    out = [None] * n
+    if n < period:
+        return out
+    alpha = 2.0 / (period + 1)
+    ema = sum(values[:period]) / period
+    out[period - 1] = ema
+    for i in range(period, n):
+        ema = values[i] * alpha + ema * (1 - alpha)
+        out[i] = ema
+    return out
+
+
+def detect_ema_cross(closes):
+    """
+    So EMA50 và EMA200 của 2 nến đã đóng gần nhất.
+    Trả về "up" nếu EMA50 vừa cắt LÊN trên EMA200, "down" nếu vừa cắt XUỐNG dưới, None nếu không cắt.
+    """
+    if len(closes) < EMA_SLOW + 1:
+        return None  # coin mới list, chưa đủ nến cho EMA200
+    fast = ema_series(closes, EMA_FAST)
+    slow = ema_series(closes, EMA_SLOW)
+    f_prev, f_curr = fast[-2], fast[-1]
+    s_prev, s_curr = slow[-2], slow[-1]
+    if None in (f_prev, f_curr, s_prev, s_curr):
         return None
-    prev, curr = series[-2], series[-1]
-    if prev < level <= curr:
-        return ("up", prev, curr)
-    if prev >= level > curr:
-        return ("down", prev, curr)
+    if f_prev <= s_prev and f_curr > s_curr:
+        return "up"
+    if f_prev >= s_prev and f_curr < s_curr:
+        return "down"
     return None
 
 
-def closed_closes_with_age(klines):
+def closed_closes_with_age(klines, run_start: float):
     """
-    Bỏ cây nến đang chạy dở (chưa đóng). Trả về (list giá đóng cửa các nến ĐÃ ĐÓNG,
-    số phút kể từ lúc nến đóng gần nhất đóng cửa).
+    Chỉ lấy các nến ĐÃ ĐÓNG tính tới thời điểm bắt đầu quét.
+    Trả về (list giá đóng cửa, số phút kể từ lúc nến đóng gần nhất đóng cửa).
     """
-    now_ms = time.time() * 1000
-    closed = [k for k in klines if k[6] < now_ms]  # k[6] = thời điểm đóng nến (ms)
+    run_start_ms = run_start * 1000
+    closed = [k for k in klines if k[6] < run_start_ms]  # k[6] = thời điểm đóng nến (ms)
     if not closed:
         return [], None
-    age_minutes = (now_ms - closed[-1][6]) / 60000
+    age_minutes = (run_start_ms - closed[-1][6]) / 60000
     return [float(k[4]) for k in closed], age_minutes
 
 
-def scan_market(market_label, base_url, klines_path, symbols):
-    """Quét 1 danh sách symbol của 1 thị trường (Spot hoặc Futures), trả về số cảnh báo đã gửi."""
+def minutes_since_candle_close(interval_sec: int, run_start: float) -> float:
+    """Nến 1h/4h của Binance căn theo UTC, nên mốc đóng nến gần nhất tính được bằng phép chia dư."""
+    return (run_start % interval_sec) / 60
+
+
+def scan_market(market_label, base_url, klines_path, symbols, active_tfs, run_start):
+    """Quét 1 danh sách symbol của 1 thị trường, trả về số cảnh báo đã gửi."""
     alerts_sent = 0
     for symbol in symbols:
-        triggered_rsi_1h = None  # None = không trigger, số = giá trị RSI đã trigger
-        triggered_rsi_4h = None
-        rsi_cross_30m = None  # None hoặc ("up"/"down", rsi_trước, rsi_sau)
-        rsi_cross_1h = None
+        signals = []  # (khung, hướng, giá đóng cửa)
 
-        # --- Khung 1h: RSI quá mua/quá bán + RSI cắt mốc 50 (dùng chung 1 lần tải dữ liệu) ---
-        try:
-            klines = get_klines(base_url, klines_path, symbol, INTERVAL, limit=HISTORY_LIMIT)
-            closes = [float(k[4]) for k in klines]
+        for tf in active_tfs:
+            try:
+                klines = get_klines(base_url, klines_path, symbol, tf, limit=HISTORY_LIMIT)
+                closes, age = closed_closes_with_age(klines, run_start)
+                if age is not None and age <= FRESH_WINDOW_MINUTES:
+                    direction = detect_ema_cross(closes)
+                    if direction:
+                        signals.append((tf, direction, closes[-1]))
+                        print(f"  -> [{market_label}] {symbol} EMA{EMA_FAST}/{EMA_SLOW} ({tf}) cắt {direction}")
+            except Exception as e:
+                print(f"Lỗi khi xử lý [{market_label}] {symbol} khung {tf}: {e}")
+            time.sleep(REQUEST_DELAY)
 
-            rsi_1h = calculate_rsi(closes, RSI_PERIOD)
-            if rsi_1h is not None and (rsi_1h <= RSI_OVERSOLD or rsi_1h >= RSI_OVERBOUGHT):
-                triggered_rsi_1h = rsi_1h
-                print(f"  -> [{market_label}] {symbol} RSI({INTERVAL})={rsi_1h}")
-
-            # RSI cắt mốc 50 trên nến 1h vừa đóng
-            closed_closes_1h, age_1h = closed_closes_with_age(klines)
-            if age_1h is not None and age_1h <= FRESH_WINDOW_MINUTES:
-                rsi_cross_1h = detect_rsi_midline_cross(closed_closes_1h, RSI_PERIOD)
-                if rsi_cross_1h:
-                    print(f"  -> [{market_label}] {symbol} RSI(1H) cắt {rsi_cross_1h[0]} mốc {RSI_MIDLINE}")
-
-        except Exception as e:
-            print(f"Lỗi khi xử lý [{market_label}] {symbol} khung {INTERVAL}: {e}")
-
-        time.sleep(REQUEST_DELAY)
-
-        # --- Khung 4h: RSI quá mua/quá bán ---
-        try:
-            klines_4h = get_klines(base_url, klines_path, symbol, INTERVAL_4H, limit=HISTORY_LIMIT)
-            closes_4h = [float(k[4]) for k in klines_4h]
-
-            rsi_4h = calculate_rsi(closes_4h, RSI_PERIOD)
-            if rsi_4h is not None and (rsi_4h <= RSI_OVERSOLD_4H or rsi_4h >= RSI_OVERBOUGHT_4H):
-                triggered_rsi_4h = rsi_4h
-                print(f"  -> [{market_label}] {symbol} RSI({INTERVAL_4H})={rsi_4h}")
-
-        except Exception as e:
-            print(f"Lỗi khi xử lý [{market_label}] {symbol} khung {INTERVAL_4H}: {e}")
-
-        time.sleep(REQUEST_DELAY)
-
-        # --- Khung 30m: chỉ RSI cắt mốc 50 (không báo RSI quá mua/quá bán ở khung này) ---
-        try:
-            klines_30m = get_klines(base_url, klines_path, symbol, INTERVAL_30M, limit=HISTORY_LIMIT)
-
-            # RSI cắt mốc 50 trên nến 30m vừa đóng
-            closed_closes_30m, age_30m = closed_closes_with_age(klines_30m)
-            if age_30m is not None and age_30m <= FRESH_WINDOW_MINUTES:
-                rsi_cross_30m = detect_rsi_midline_cross(closed_closes_30m, RSI_PERIOD)
-                if rsi_cross_30m:
-                    print(f"  -> [{market_label}] {symbol} RSI(30M) cắt {rsi_cross_30m[0]} mốc {RSI_MIDLINE}")
-
-        except Exception as e:
-            print(f"Lỗi khi xử lý [{market_label}] {symbol} khung {INTERVAL_30M}: {e}")
-
-        time.sleep(REQUEST_DELAY)
-
-        # --- Chỉ hiện tín hiệu nào THỰC SỰ trigger, bỏ qua phần chưa đạt ---
-        has_signal = (
-            triggered_rsi_1h is not None
-            or triggered_rsi_4h is not None
-            or rsi_cross_30m is not None
-            or rsi_cross_1h is not None
-        )
-
-        if has_signal:
+        if signals:
             parts = []
             emojis = []
-
-            if triggered_rsi_1h is not None:
-                parts.append(f"RSI(1H): {triggered_rsi_1h}")
-                emojis.append("🟢" if triggered_rsi_1h <= RSI_OVERSOLD else "🔴")
-            if triggered_rsi_4h is not None:
-                parts.append(f"RSI(4H): {triggered_rsi_4h}")
-                emojis.append("🟢" if triggered_rsi_4h <= RSI_OVERSOLD_4H else "🔴")
-            if rsi_cross_30m is not None:
-                direction, prev_rsi, curr_rsi = rsi_cross_30m
+            for tf, direction, price in signals:
                 word = "cắt lên" if direction == "up" else "cắt xuống"
-                parts.append(f"RSI(30M) {word} {RSI_MIDLINE}: {prev_rsi:.1f} ➜ {curr_rsi:.1f}")
-                emojis.append("🟢" if direction == "up" else "🔴")
-            if rsi_cross_1h is not None:
-                direction, prev_rsi, curr_rsi = rsi_cross_1h
-                word = "cắt lên" if direction == "up" else "cắt xuống"
-                parts.append(f"RSI(1H) {word} {RSI_MIDLINE}: {prev_rsi:.1f} ➜ {curr_rsi:.1f}")
+                parts.append(f"EMA{EMA_FAST} {word} EMA{EMA_SLOW} ({tf.upper()}), giá {price:.8g}")
                 emojis.append("🟢" if direction == "up" else "🔴")
 
-            # Bỏ emoji trùng nhau (vd nhiều tín hiệu cùng chiều thì chỉ hiện 1 dấu)
             unique_emojis = []
             for e in emojis:
                 if e not in unique_emojis:
@@ -280,7 +194,19 @@ def scan_market(market_label, base_url, klines_path, symbols):
 
 
 def main():
+    run_start = time.time()
     print("Bắt đầu quét (1 lần)...")
+
+    # Chỉ quét khung nào vừa có nến đóng trong cửa sổ cho phép => tiết kiệm rất nhiều request
+    active_tfs = [
+        tf for tf, sec in TIMEFRAMES.items()
+        if minutes_since_candle_close(sec, run_start) <= FRESH_WINDOW_MINUTES
+    ]
+    if not active_tfs:
+        print("Chưa có nến 1h/4h nào vừa đóng trong cửa sổ cho phép, bỏ qua lượt này.")
+        return
+    print(f"Khung cần quét: {active_tfs}")
+
     total_alerts = 0
 
     # --- Futures (USDT-M) - quét trước để biết coin nào đã có ở đây ---
@@ -290,7 +216,7 @@ def main():
     if futures_symbols:
         print(f"[Futures] Tổng số cặp USDT-M: {len(futures_symbols)}")
         total_alerts += scan_market(
-            "FUTURES", BINANCE_FUTURES_BASE, "/fapi/v1/klines", futures_symbols
+            "FUTURES", BINANCE_FUTURES_BASE, "/fapi/v1/klines", futures_symbols, active_tfs, run_start
         )
     else:
         print("[Futures] Bỏ qua (không lấy được dữ liệu, có thể bị chặn IP).")
@@ -303,7 +229,9 @@ def main():
         f"[Spot] Tổng số cặp USDT: {len(spot_symbols_all)} "
         f"(bỏ qua {skipped} cặp trùng với Futures, còn quét {len(spot_symbols)})"
     )
-    total_alerts += scan_market("SPOT", BINANCE_SPOT_BASE, "/api/v3/klines", spot_symbols)
+    total_alerts += scan_market(
+        "SPOT", BINANCE_SPOT_BASE, "/api/v3/klines", spot_symbols, active_tfs, run_start
+    )
 
     print(f"Xong. Đã gửi tổng cộng {total_alerts} cảnh báo.")
 
