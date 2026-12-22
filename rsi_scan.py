@@ -12,9 +12,9 @@ TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 QUOTE_ASSET = "USDT"
 REQUEST_DELAY = 0.25
 
-# --- EMA ---
-EMA_FAST = 50
-EMA_SLOW = 200
+# --- Các cặp EMA cần báo khi cắt nhau: (EMA nhanh, EMA chậm) ---
+# Muốn tắt cặp nào thì xóa hoặc comment dòng đó.
+EMA_PAIRS = [(50, 200), (9, 21)]
 
 # Khung thời gian cần báo: tên khung -> độ dài nến (giây)
 TIMEFRAMES = {"1h": 3600, "4h": 14400}
@@ -116,15 +116,15 @@ def ema_series(values, period: int):
     return out
 
 
-def detect_ema_cross(closes):
+def detect_ema_cross(closes, fast_period: int, slow_period: int):
     """
-    So EMA50 và EMA200 của 2 nến đã đóng gần nhất.
-    Trả về "up" nếu EMA50 vừa cắt LÊN trên EMA200, "down" nếu vừa cắt XUỐNG dưới, None nếu không cắt.
+    So EMA nhanh và EMA chậm của 2 nến đã đóng gần nhất.
+    Trả về "up" nếu EMA nhanh vừa cắt LÊN trên EMA chậm, "down" nếu vừa cắt XUỐNG dưới, None nếu không cắt.
     """
-    if len(closes) < EMA_SLOW + 1:
-        return None  # coin mới list, chưa đủ nến cho EMA200
-    fast = ema_series(closes, EMA_FAST)
-    slow = ema_series(closes, EMA_SLOW)
+    if len(closes) < slow_period + 1:
+        return None  # coin mới list, chưa đủ nến cho EMA chậm
+    fast = ema_series(closes, fast_period)
+    slow = ema_series(closes, slow_period)
     f_prev, f_curr = fast[-2], fast[-1]
     s_prev, s_curr = slow[-2], slow[-1]
     if None in (f_prev, f_curr, s_prev, s_curr):
@@ -158,17 +158,18 @@ def scan_market(market_label, base_url, klines_path, symbols, active_tfs, run_st
     """Quét 1 danh sách symbol của 1 thị trường, trả về số cảnh báo đã gửi."""
     alerts_sent = 0
     for symbol in symbols:
-        signals = []  # (khung, hướng, giá đóng cửa)
+        signals = []  # (khung, EMA nhanh, EMA chậm, hướng, giá đóng cửa)
 
         for tf in active_tfs:
             try:
                 klines = get_klines(base_url, klines_path, symbol, tf, limit=HISTORY_LIMIT)
                 closes, age = closed_closes_with_age(klines, run_start)
                 if age is not None and age <= FRESH_WINDOW_MINUTES:
-                    direction = detect_ema_cross(closes)
-                    if direction:
-                        signals.append((tf, direction, closes[-1]))
-                        print(f"  -> [{market_label}] {symbol} EMA{EMA_FAST}/{EMA_SLOW} ({tf}) cắt {direction}")
+                    for fast_p, slow_p in EMA_PAIRS:
+                        direction = detect_ema_cross(closes, fast_p, slow_p)
+                        if direction:
+                            signals.append((tf, fast_p, slow_p, direction, closes[-1]))
+                            print(f"  -> [{market_label}] {symbol} EMA{fast_p}/{slow_p} ({tf}) cắt {direction}")
             except Exception as e:
                 print(f"Lỗi khi xử lý [{market_label}] {symbol} khung {tf}: {e}")
             time.sleep(REQUEST_DELAY)
@@ -176,9 +177,9 @@ def scan_market(market_label, base_url, klines_path, symbols, active_tfs, run_st
         if signals:
             parts = []
             emojis = []
-            for tf, direction, price in signals:
+            for tf, fast_p, slow_p, direction, price in signals:
                 word = "cắt lên" if direction == "up" else "cắt xuống"
-                parts.append(f"EMA{EMA_FAST} {word} EMA{EMA_SLOW} ({tf.upper()}), giá {price:.8g}")
+                parts.append(f"EMA{fast_p} {word} EMA{slow_p} ({tf.upper()}), giá {price:.8g}")
                 emojis.append("🟢" if direction == "up" else "🔴")
 
             unique_emojis = []
