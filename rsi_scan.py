@@ -35,6 +35,16 @@ HISTORY_LIMIT = 300
 # Nên lớn hơn thời gian của 1 lượt quét, và nhỏ hơn khoảng cách giữa 2 lần cron chạy liên tiếp.
 FRESH_WINDOW_MINUTES = 25
 
+# --- Luật lọc: LOẠI mọi cặp có chữ B ngay trước USDT (bStocks như NVDABUSDT, SOXLBUSDT, STXBUSDT...) ---
+# Vì luật này cũng trúng cả coin thật có tên kết thúc bằng B, những coin đó cần giữ lại
+# thì ghi vào KEEP_SYMBOLS (hiện giữ BNBUSDT).
+EXCLUDE_B_SUFFIX = "B" + QUOTE_ASSET
+KEEP_SYMBOLS = {"BNBUSDT"}
+
+
+def is_excluded_symbol(symbol: str) -> bool:
+    return symbol.endswith(EXCLUDE_B_SUFFIX) and symbol not in KEEP_SYMBOLS
+
 
 def send_telegram_message(text: str):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
@@ -51,18 +61,23 @@ def get_all_spot_usdt_symbols():
     """
     Lấy danh sách cặp Spot USDT đang giao dịch, TỰ CẬP NHẬT mỗi lần chạy:
     cặp mới list sẽ được quét, cặp bị hủy niêm yết (không còn TRADING) tự biến mất.
+    Đồng thời loại các cặp có chữ B trước USDT.
     """
     url = f"{BINANCE_SPOT_BASE}/api/v3/exchangeInfo"
     r = requests.get(url, timeout=15)
     r.raise_for_status()
     data = r.json()
 
-    symbols = [
+    all_symbols = [
         s["symbol"] for s in data["symbols"]
         if s["quoteAsset"] == QUOTE_ASSET
         and s["status"] == "TRADING"
         and s.get("isSpotTradingAllowed", True)
     ]
+    excluded = sorted(s for s in all_symbols if is_excluded_symbol(s))
+    symbols = [s for s in all_symbols if not is_excluded_symbol(s)]
+
+    print(f"[Lọc] Loại {len(excluded)} cặp có chữ B trước {QUOTE_ASSET}: {excluded}")
     return sorted(symbols)
 
 
@@ -79,6 +94,7 @@ def get_all_futures_usdt_symbols():
                 s["quoteAsset"] == QUOTE_ASSET
                 and s["status"] == "TRADING"
                 and s["contractType"] == "PERPETUAL"
+                and not is_excluded_symbol(s["symbol"])
             ):
                 symbols.append(s["symbol"])
         return sorted(symbols)
