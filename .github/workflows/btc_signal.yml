@@ -1,0 +1,37 @@
+name: BTC Trade Plan
+
+# Lịch chạy do cron-job.org gọi (mỗi 30 phút, vào phút 00 và 30).
+on:
+  workflow_dispatch:
+    inputs:
+      force_report:
+        description: "Gửi báo cáo đầy đủ ngay (để test)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: btc-plan
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run BTC trade plan
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FORCE_REPORT: ${{ inputs.force_report }}
+          ACCOUNT_USDT: ${{ vars.ACCOUNT_USDT }}
+        run: python btc_signal.py
