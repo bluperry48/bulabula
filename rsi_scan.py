@@ -24,9 +24,9 @@ REQUEST_DELAY = 0.25
 # Các khung thời gian cần kiểm tra: (nhãn hiển thị, khung của Binance)
 TIMEFRAMES = [("1H", "1h"), ("4H", "4h")]
 
-# EMA34 cắt EMA89
-EMA_FAST = 34
-EMA_SLOW = 89
+# EMA69 cắt EMA420
+EMA_FAST = 69
+EMA_SLOW = 420
 
 # Số nến tải về mỗi lần (đủ để EMA89 tính ổn định)
 HISTORY_LIMIT = 300
